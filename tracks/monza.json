@@ -1,0 +1,79 @@
+{
+  "id": "monza",
+  "name": "Autodromo Nazionale Monza",
+  "country": "Italy",
+  "length_m": 5793,
+  "top_speed_kmh": 280.0,
+  "sectors": [
+    {
+      "name": "T1-T2 (Variante del Rettifilo)",
+      "start_m": 700,
+      "end_m": 1000,
+      "apex_m": 845,
+      "min_speed_kmh": 74.0,
+      "steer_angle": 82.0,
+      "turns_count": 2,
+      "needs_braking": true
+    },
+    {
+      "name": "T3 (Curva Grande)",
+      "start_m": 1200,
+      "end_m": 1850,
+      "apex_m": 1520,
+      "min_speed_kmh": 248.0,
+      "steer_angle": 24.0,
+      "turns_count": 1,
+      "needs_braking": false
+    },
+    {
+      "name": "T4-T5 (Variante della Roggia)",
+      "start_m": 1950,
+      "end_m": 2150,
+      "apex_m": 2050,
+      "min_speed_kmh": 98.0,
+      "steer_angle": -70.0,
+      "turns_count": 2,
+      "needs_braking": true
+    },
+    {
+      "name": "T6 (Lesmo 1)",
+      "start_m": 2300,
+      "end_m": 2500,
+      "apex_m": 2400,
+      "min_speed_kmh": 152.0,
+      "steer_angle": 52.0,
+      "turns_count": 1,
+      "needs_braking": true
+    },
+    {
+      "name": "T7 (Lesmo 2)",
+      "start_m": 2700,
+      "end_m": 2900,
+      "apex_m": 2800,
+      "min_speed_kmh": 144.0,
+      "steer_angle": 56.0,
+      "turns_count": 1,
+      "needs_braking": true
+    },
+    {
+      "name": "T8-T10 (Variante Ascari)",
+      "start_m": 3750,
+      "end_m": 4150,
+      "apex_m": 3950,
+      "min_speed_kmh": 168.0,
+      "steer_angle": -48.0,
+      "turns_count": 3,
+      "needs_braking": true
+    },
+    {
+      "name": "T11 (Curva Alboreto / Parabolica)",
+      "start_m": 4900,
+      "end_m": 5200,
+      "apex_m": 5060,
+      "min_speed_kmh": 146.0,
+      "steer_angle": 64.0,
+      "turns_count": 1,
+      "needs_braking": true
+    }
+  ]
+}
