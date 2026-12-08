@@ -3,9 +3,15 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 COLORS = {
-    "current": "#ff3333",   # Яркий красный — текущий круг
-    "pb":      "#00bfff",   # Яркий голубой — личный рекорд
-    "ref":     "#00ff66",   # Насыщенный зеленый/лайм — эталон
+    "current": "#ff3333",
+    "pb":      "#00bfff",
+    "ref":     "#00ff66",
+}
+
+FILL_COLORS = {
+    "current": "rgba(255, 51, 51, 0.18)",
+    "pb":      "rgba(0, 191, 255, 0.18)",
+    "ref":     "rgba(0, 255, 102, 0.18)",
 }
 
 LABELS = {
@@ -19,15 +25,7 @@ def build_charts(
     datasets: dict[str, pd.DataFrame],
     x_range: tuple[int, int],
 ) -> go.Figure:
-    """
-    Строит единую фигуру Plotly с 6 подграфиками (общая ось X = Distance):
-      1. Скорость (км/ч)
-      2. Газ (%)
-      3. Тормоз (%)
-      4. Угол руля (°)
-      5. Передача
-      6. Дельта времени (с)
-    """
+    """Строит 6 синхронизированных графиков телеметрии Plotly."""
     baseline_key = "ref" if "ref" in datasets else ("pb" if "pb" in datasets else next(iter(datasets)))
 
     fig = make_subplots(
@@ -50,69 +48,39 @@ def build_charts(
         label = LABELS[key]
 
         fig.add_trace(
-            go.Scattergl(
-                x=df["DISTANCE"], y=df["SPEED"],
-                mode="lines", name=label,
-                line=dict(color=color, width=1.5),
-                legendgroup=key, showlegend=True,
-            ),
+            go.Scattergl(x=df["DISTANCE"], y=df["SPEED"], mode="lines", name=label,
+                         line=dict(color=color, width=1.5), legendgroup=key, showlegend=True),
             row=1, col=1,
         )
-
         fig.add_trace(
-            go.Scattergl(
-                x=df["DISTANCE"], y=df["THROTTLE"],
-                mode="lines", name=f"{label} — Throttle",
-                line=dict(color=color, width=1.5),
-                legendgroup=key, showlegend=False,
-            ),
+            go.Scattergl(x=df["DISTANCE"], y=df["THROTTLE"], mode="lines", name=f"{label} — Throttle",
+                         line=dict(color=color, width=1.5), legendgroup=key, showlegend=False),
             row=2, col=1,
         )
-
         fig.add_trace(
-            go.Scattergl(
-                x=df["DISTANCE"], y=df["BRAKE"],
-                mode="lines", name=f"{label} — Brake",
-                line=dict(color=color, width=1.5),
-                legendgroup=key, showlegend=False,
-            ),
+            go.Scattergl(x=df["DISTANCE"], y=df["BRAKE"], mode="lines", name=f"{label} — Brake",
+                         line=dict(color=color, width=1.5), legendgroup=key, showlegend=False),
             row=3, col=1,
         )
-
         fig.add_trace(
-            go.Scattergl(
-                x=df["DISTANCE"], y=df["STEERANGLE"],
-                mode="lines", name=f"{label} — Steer",
-                line=dict(color=color, width=1.5),
-                legendgroup=key, showlegend=False,
-            ),
+            go.Scattergl(x=df["DISTANCE"], y=df["STEERANGLE"], mode="lines", name=f"{label} — Steer",
+                         line=dict(color=color, width=1.5), legendgroup=key, showlegend=False),
             row=4, col=1,
         )
-
         fig.add_trace(
-            go.Scattergl(
-                x=df["DISTANCE"], y=df["GEAR"],
-                mode="lines", name=f"{label} — Gear",
-                line=dict(color=color, width=1.5),
-                line_shape="hv",
-                legendgroup=key, showlegend=False,
-            ),
+            go.Scattergl(x=df["DISTANCE"], y=df["GEAR"], mode="lines", name=f"{label} — Gear",
+                         line=dict(color=color, width=1.5), line_shape="hv", legendgroup=key, showlegend=False),
             row=5, col=1,
         )
 
-        # ---- График 6: Delta Time ----
-        if "LAP_TIME" in df.columns and "LAP_TIME" in datasets[baseline_key].columns:
-            delta_s = df["LAP_TIME"] - datasets[baseline_key]["LAP_TIME"]
-        else:
-            delta_s = 0.0
-
+        delta_s = (
+            df["LAP_TIME"] - datasets[baseline_key]["LAP_TIME"]
+            if "LAP_TIME" in df.columns and "LAP_TIME" in datasets[baseline_key].columns
+            else pd.Series(0.0, index=df.index)
+        )
         fig.add_trace(
-            go.Scattergl(
-                x=df["DISTANCE"], y=delta_s,
-                mode="lines", name=f"{label} — Delta",
-                line=dict(color=color, width=1.8),
-                legendgroup=key, showlegend=False,
-            ),
+            go.Scattergl(x=df["DISTANCE"], y=delta_s, mode="lines", name=f"{label} — Delta",
+                         line=dict(color=color, width=1.8), legendgroup=key, showlegend=False),
             row=6, col=1,
         )
 
@@ -144,19 +112,13 @@ def build_charts(
     )
 
     fig.update_xaxes(
-        showgrid=True,
-        gridcolor="#222222",
+        showgrid=True, gridcolor="#222222",
         tickfont=dict(family="Courier New, monospace", size=10, color="#888888"),
-        linecolor="#333333",
-        showspikes=True,
-        spikemode="across",
-        spikethickness=1,
-        spikedash="solid",
-        spikecolor="rgba(255, 255, 0, 0.4)",
+        linecolor="#333333", showspikes=True, spikemode="across",
+        spikethickness=1, spikedash="solid", spikecolor="rgba(255, 255, 0, 0.4)",
     )
     fig.update_yaxes(
-        showgrid=True,
-        gridcolor="#222222",
+        showgrid=True, gridcolor="#222222",
         tickfont=dict(family="Courier New, monospace", size=10, color="#888888"),
         linecolor="#333333",
     )
@@ -174,9 +136,10 @@ def build_charts(
 
 
 def build_sector_delta_chart(delta_df: pd.DataFrame, target_label: str, base_label: str) -> go.Figure:
-    """Строит горизонтальный Bar Chart потерь/выигрыша времени по 6 поворотам."""
+    """Строит горизонтальный Bar Chart потерь/выигрыша времени с адаптивной высотой."""
     bar_colors = ["#ff3333" if v > 0 else "#00ff66" for v in delta_df["Delta"]]
     text_labels = [f"{v:+.3f} с" for v in delta_df["Delta"]]
+    chart_height = max(320, len(delta_df) * 28 + 90)
 
     fig = go.Figure(
         go.Bar(
@@ -189,19 +152,18 @@ def build_sector_delta_chart(delta_df: pd.DataFrame, target_label: str, base_lab
             textfont=dict(family="monospace", size=11, color="#ffffff"),
         )
     )
-
     fig.add_vline(x=0, line_color="#666666", line_width=1)
 
     fig.update_layout(
         title=dict(
             text=f"Потери (+) / Выигрыш (-) времени: {target_label} vs {base_label}",
-            font=dict(family="monospace", size=13, color="#cccccc"),
+            font=dict(family="monospace", size=12, color="#cccccc"),
         ),
-        height=320,
+        height=chart_height,
         template="plotly_dark",
         paper_bgcolor="#000000",
         plot_bgcolor="#070707",
-        margin=dict(l=20, r=60, t=45, b=30),
+        margin=dict(l=20, r=65, t=45, b=30),
         xaxis=dict(
             title="Дельта времени (сек)",
             gridcolor="#222222",
@@ -211,7 +173,66 @@ def build_sector_delta_chart(delta_df: pd.DataFrame, target_label: str, base_lab
         yaxis=dict(
             autorange="reversed",
             gridcolor="#1a1a1a",
-            tickfont=dict(family="monospace", size=11, color="#ffffff"),
+            tickfont=dict(family="monospace", size=10, color="#ffffff"),
         ),
+    )
+    return fig
+
+
+def build_radar_chart(radar_profiles: dict[str, dict[str, float]]) -> go.Figure:
+    """Строит лепестковую диаграмму (Radar Chart) профиля пилотажа по 5 осям (0–100)."""
+    fig = go.Figure()
+
+    for key, scores in radar_profiles.items():
+        categories = list(scores.keys())
+        values = list(scores.values())
+        # Замыкаем полигон
+        categories_closed = categories + [categories[0]]
+        values_closed = values + [values[0]]
+
+        fig.add_trace(
+            go.Scatterpolar(
+                r=values_closed,
+                theta=categories_closed,
+                fill="toself",
+                fillcolor=FILL_COLORS[key],
+                line=dict(color=COLORS[key], width=2),
+                name=LABELS[key],
+            )
+        )
+
+    fig.update_layout(
+        title=dict(
+            text="Профиль пилотажа (0–100 баллов)",
+            font=dict(family="monospace", size=12, color="#cccccc"),
+        ),
+        height=360,
+        template="plotly_dark",
+        paper_bgcolor="#000000",
+        polar=dict(
+            bgcolor="#070707",
+            radialaxis=dict(
+                visible=True,
+                range=[0, 100],
+                gridcolor="#222222",
+                tickfont=dict(size=9, color="#777777", family="monospace"),
+            ),
+            angularaxis=dict(
+                gridcolor="#222222",
+                tickfont=dict(size=10, color="#ffffff", family="monospace"),
+            ),
+        ),
+        legend=dict(
+            bgcolor="#111111",
+            font=dict(color="#ffffff", size=10, family="monospace"),
+            bordercolor="#333333",
+            borderwidth=1,
+            orientation="h",
+            yanchor="top",
+            y=-0.12,
+            xanchor="center",
+            x=0.5,
+        ),
+        margin=dict(l=45, r=45, t=45, b=55),
     )
     return fig
