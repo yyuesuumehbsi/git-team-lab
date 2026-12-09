@@ -1,6 +1,6 @@
 """
-ACC Telemetry Analyzer — интерактивное веб-приложение для трёхстороннего
-сравнения телеметрии Assetto Corsa Competizione (Монца).
+ACC Telemetry Analyzer — масштабируемая платформа анализа телеметрии
+Assetto Corsa Competizione для любых трасс с интеграцией Gemini AI.
 
 Запуск:
     pip install -r requirements.txt
@@ -10,28 +10,26 @@ ACC Telemetry Analyzer — интерактивное веб-приложени�
 import pandas as pd
 import streamlit as st
 
-from utils.parser import TRACK_LENGTH, load_telemetry, generate_demo_telemetry
+from utils.tracks import load_all_tracks
+from utils.parser import load_telemetry, generate_demo_telemetry
 from utils.metrics import (
-    SECTORS,
     LABELS,
     compute_sector_metrics,
     compute_driving_profile,
+    compute_radar_profiles,
+    compute_optimal_lap,
     compute_sector_deltas,
+    diagnose_top_bottleneck,
     generate_gemini_prompt,
     ask_gemini_engineer,
+    generate_html_report,
 )
-from utils.charts import build_charts, build_sector_delta_chart
-
-SECTOR_OPTIONS: dict[str, tuple[int, int]] = {
-    f"Вся трасса (0 – {TRACK_LENGTH}м)": (0, TRACK_LENGTH),
-}
-for label, s, e in SECTORS:
-    SECTOR_OPTIONS[f"{label} ({s}м – {e}м)"] = (s, e)
+from utils.charts import build_charts, build_sector_delta_chart, build_radar_chart
 
 
 def main():
     st.set_page_config(
-        page_title="ACC Telemetry Analyzer — Monza",
+        page_title="ACC Telemetry Analyzer",
         page_icon="🏎️",
         layout="wide",
         initial_sidebar_state="expanded",
@@ -87,18 +85,33 @@ def main():
     </style>
     """, unsafe_allow_html=True)
 
-    st.markdown('<p class="main-title">🏎️ ACC Telemetry Analyzer</p>', unsafe_allow_html=True)
-    st.markdown('<p class="subtitle">Монца · Трёхстороннее сравнение телеметрии & AI-инженер</p>', unsafe_allow_html=True)
+    tracks = load_all_tracks("tracks")
+    if not tracks:
+        st.error("❌ Не найдено ни одного конфига трасс в папке `tracks/`.")
+        st.stop()
 
     # ============================================================
     # БОКОВАЯ ПАНЕЛЬ
     # ============================================================
     with st.sidebar:
+        st.header("🏁 Выбор трассы")
+        track_labels = {
+            tid: f"{t.name} ({t.length_m} м · {t.total_turns} пов.)"
+            for tid, t in tracks.items()
+        }
+        selected_id = st.selectbox(
+            "Конфигурация автодрома",
+            options=list(tracks.keys()),
+            format_func=lambda tid: track_labels[tid],
+        )
+        selected_track = tracks[selected_id]
+
+        st.divider()
         st.header("📂 Загрузка телеметрии")
         use_demo = st.toggle(
-            "🎮 Демо-режим (Monza GT3)",
+            f"🎮 Демо-режим ({selected_track.id.upper()})",
             value=False,
-            help="Мгновенно загрузить 3 синтетических круга без CSV-файлов",
+            help="Сгенерировать 3 синтетических круга для выбранной трассы без CSV-файлов",
         )
 
         st.caption("Или загрузите свои CSV-файлы MoTeC / ACC:")
@@ -108,19 +121,58 @@ def main():
 
         st.divider()
         st.header("🗺️ Сектор трассы")
-        sector_choice = st.selectbox(
-            "Выбрать сектор для детального анализа",
-            options=list(SECTOR_OPTIONS.keys()),
-        )
-        x_range = SECTOR_OPTIONS[sector_choice]
+        sector_options: dict[str, tuple[int, int]] = {
+            f"Вся трасса (0 – {selected_track.length_m}м)": (0, selected_track.length_m),
+        }
+        for sec in selected_track.sectors:
+            sector_options[f"{sec.name} ({sec.start_m}м – {sec.end_m}м)"] = (sec.start_m, sec.end_m)
+
+        sector_choice = st.selectbox("Выбрать сектор для анализа", options=list(sector_options.keys()))
+        x_range = sector_options[sector_choice]
 
         st.divider()
         st.header("🤖 Настройки AI-инженера")
-        api_key = st.text_input(
-            "🔑 Gemini API Key (опционально)",
-            type="password",
-            help="Введите ключ Google AI Studio для получения разбора прямо на экране",
+        car_name = st.text_input("Автомобиль", value="Aston Martin Vantage AMR GT3")
+        controller_type = st.selectbox(
+            "Контроллер",
+            options=[
+                "Геймпад (8BitDo / Xbox)",
+                "Игровой руль и педали",
+                "Direct Drive руль + Load Cell",
+            ],
         )
+
+        use_api = st.toggle(
+            "⚡ Подключить свой Gemini API (по желанию)",
+            value=False,
+            help="Не обязательно! Без ключа вы можете просто бесплатно скопировать промпт в любой чат.",
+        )
+        api_key = ""
+        ai_model = "gemini-4-hydrogen"
+        if use_api:
+            ai_model = st.selectbox(
+                "Модель Gemini",
+                options=[
+                    "gemini-4-hydrogen",
+                    "gemini-3.8-flash",
+                    "gemini-3.5-flash-lite",
+                ],
+                index=0,
+            )
+            api_key = st.text_input(
+                "🔑 Ваш Gemini API Key",
+                type="password",
+                help="Ключ никуда не сохраняется и живёт только до закрытия вкладки.",
+            )
+            st.caption("💡 У `gemini-4-hydrogen` и `3.8-flash` в Google AI Studio есть бесплатная квота (Free Tier).")
+
+    # ---- Заголовок ----
+    st.markdown('<p class="main-title">🏎️ ACC Telemetry Analyzer</p>', unsafe_allow_html=True)
+    st.markdown(
+        f'<p class="subtitle">{selected_track.name} ({selected_track.length_m} м · '
+        f'{selected_track.total_turns} пов.) · Анализ телеметрии & AI-инженер</p>',
+        unsafe_allow_html=True,
+    )
 
     # ============================================================
     # ЗАГРУЗКА ДАННЫХ
@@ -128,20 +180,20 @@ def main():
     datasets: dict[str, pd.DataFrame] = {}
 
     if use_demo:
-        datasets = generate_demo_telemetry()
+        datasets = generate_demo_telemetry(selected_track)
     else:
         upload_map = {"current": file_current, "pb": file_pb, "ref": file_ref}
         for key, uploaded in upload_map.items():
             if uploaded is not None:
                 with st.spinner(f"Загрузка {LABELS[key]}…"):
-                    df = load_telemetry(uploaded)
+                    df = load_telemetry(uploaded, track_length=selected_track.length_m)
                     if df is not None:
                         datasets[key] = df
 
     if not datasets:
         st.info(
             "👈 Загрузите хотя бы один CSV-файл телеметрии на боковой панели "
-            "или включите **🎮 Демо-режим**, чтобы сразу посмотреть работу системы."
+            f"или включите **🎮 Демо-режим ({selected_track.id.upper()})**, чтобы сразу посмотреть работу системы."
         )
         st.stop()
 
@@ -150,7 +202,7 @@ def main():
     st.success(f"✅ Загружено кругов: **{len(datasets)}** — {', '.join(loaded_names)}{mode_badge}")
 
     # ============================================================
-    # KPI-ПАНЕЛЬ И ПРОФИЛЬ ПИЛОТАЖА
+    # KPI-ПАНЕЛЬ И ПРОФИЛЬ ПИЛОТАЖА (С ФИКСОМ БЕЙДЖА ЭТАЛОНА)
     # ============================================================
     st.subheader("⏱️ Сводка кругов и детектор ошибок пилотажа")
     base_key = "ref" if "ref" in datasets else ("pb" if "pb" in datasets else next(iter(datasets)))
@@ -159,12 +211,16 @@ def main():
     kpi_cols = st.columns(len(datasets))
     for i, (key, df) in enumerate(datasets.items()):
         prof = compute_driving_profile(df)
+        is_baseline = (key == base_key)
         delta_t = prof["lap_time_sec"] - base_profile["lap_time_sec"]
-        delta_str = f"{delta_t:+.3f} с" if key != base_key else "Эталон"
 
         with kpi_cols[i]:
             st.markdown(f"**{LABELS[key]}**")
-            st.metric("Время круга", prof["lap_time_str"], delta=delta_str, delta_color="inverse")
+            if is_baseline:
+                st.metric("Время круга", prof["lap_time_str"], delta="Базовый эталон", delta_color="off")
+            else:
+                st.metric("Время круга", prof["lap_time_str"], delta=f"{delta_t:+.3f} с", delta_color="inverse")
+
             c1, c2 = st.columns(2)
             c1.metric("Макс. скорость", f"{prof['max_speed']} км/ч")
             c2.metric("Накат (Coasting)", f"{prof['coasting_pct']}%")
@@ -173,13 +229,56 @@ def main():
             c4.metric("Резкость руля", f"{prof['steering_jitter']}°")
 
     # ============================================================
-    # СРАВНЕНИЕ ПОТЕРЬ ПО СЕКТОРАМ (BAR CHART)
+    # OPTIMAL LAP И АВТО-ДИАГНОЗ «ТОЧКА РОСТА №1»
     # ============================================================
-    delta_df, t_label, b_label = compute_sector_deltas(datasets)
+    opt_lap = compute_optimal_lap(datasets, selected_track)
+    bottleneck = diagnose_top_bottleneck(datasets, selected_track)
+
+    if opt_lap or bottleneck:
+        st.divider()
+        col_opt, col_bn = st.columns(2)
+        with col_opt:
+            if opt_lap:
+                if opt_lap["gain_sec"] > 0.005:
+                    st.info(
+                        f"⚡ **Теоретический идеал (Optimal Lap): `{opt_lap['optimal_str']}`**\n\n"
+                        f"Вы уже способны снять **-{opt_lap['gain_sec']:.3f} с** со своего лучшего круга "
+                        f"(`{opt_lap['best_actual_str']}`), собрав лучшие отрезки "
+                        f"({opt_lap['segments_current']} из Текущего + {opt_lap['segments_pb']} из PB)."
+                    )
+                else:
+                    st.info(
+                        f"⚡ **Теоретический идеал (Optimal Lap): `{opt_lap['optimal_str']}`**\n\n"
+                        f"Ваш лучший круг (`{opt_lap['best_actual_str']}`) уже оптимален — он быстрее Текущего на каждом отрезке."
+                    )
+            else:
+                st.caption("💡 Загрузите оба своих круга (Текущий + PB) для расчёта **Optimal Lap**.")
+        with col_bn:
+            if bottleneck:
+                st.warning(
+                    f"🎯 **Точка роста №1 — {bottleneck['sector_name']} (`+{bottleneck['delta_sec']:.3f} с`)**\n\n"
+                    f"Главная причина потери ({bottleneck['target_label']} vs {bottleneck['base_label']}): "
+                    f"**{bottleneck['reasons']}**."
+                )
+
+    # ============================================================
+    # БАР-ЧАРТ ПОТЕРЬ + ЛЕПЕСТКОВАЯ ДИАГРАММА (RADAR CHART)
+    # ============================================================
+    delta_df, t_label, b_label = compute_sector_deltas(datasets, selected_track)
+    radar_profiles = compute_radar_profiles(datasets, selected_track)
+
+    st.subheader("📉 Анализ потерь времени и профиль навыков")
     if delta_df is not None and not delta_df.empty:
-        st.subheader("📉 Где теряется время? (Разбивка по поворотам)")
-        delta_fig = build_sector_delta_chart(delta_df, t_label, b_label)
-        st.plotly_chart(delta_fig, use_container_width=True, theme=None)
+        col_bar, col_radar = st.columns([1.25, 1.0])
+        with col_bar:
+            delta_fig = build_sector_delta_chart(delta_df, t_label, b_label)
+            st.plotly_chart(delta_fig, use_container_width=True, theme=None)
+        with col_radar:
+            radar_fig = build_radar_chart(radar_profiles)
+            st.plotly_chart(radar_fig, use_container_width=True, theme=None)
+    else:
+        radar_fig = build_radar_chart(radar_profiles)
+        st.plotly_chart(radar_fig, use_container_width=True, theme=None)
 
     # ============================================================
     # ОСНОВНЫЕ ГРАФИКИ ТЕЛЕМЕТРИИ
@@ -191,36 +290,55 @@ def main():
     # ============================================================
     # ТАБЛИЦА МЕТРИК ПО СЕКТОРАМ
     # ============================================================
-    st.subheader("📋 Метрики по секторам")
-    for sector_label, s_start, s_end in SECTORS:
-        with st.expander(f"{sector_label} ({s_start}м – {s_end}м)", expanded=False):
+    st.subheader(f"📋 Метрики по секторам ({len(selected_track.sectors)} секций)")
+    for sec in selected_track.sectors:
+        tag = f"{sec.turns_count} пов." if sec.needs_braking else f"{sec.turns_count} пов. · газ в пол"
+        with st.expander(f"{sec.name} ({sec.start_m}м – {sec.end_m}м · {tag})", expanded=False):
             cols = st.columns(len(datasets))
             for i, (key, df) in enumerate(datasets.items()):
-                metrics = compute_sector_metrics(df, s_start, s_end)
+                metrics = compute_sector_metrics(df, sec)
                 with cols[i]:
                     st.markdown(f"**{LABELS[key]}**")
                     if metrics:
-                        st.metric("Точка торможения", f"{metrics['braking_point']} м")
+                        bp_val = f"{metrics['braking_point']} м" if metrics["braking_point"] is not None else "Без торможения"
+                        st.metric("Точка торможения", bp_val)
                         st.metric("Мин. скорость", f"{metrics['min_speed']} км/ч")
                         st.dataframe(metrics["mini_table"], width="stretch", hide_index=True)
                     else:
                         st.caption("Нет данных для сектора")
 
     # ============================================================
-    # AI-ИНЖЕНЕР (GEMINI API + ПРОМПТ)
+    # AI-ИНЖЕНЕР И ЭКСПОРТ HTML-ОТЧЁТА
     # ============================================================
-    st.subheader("🤖 Виртуальный гоночный инженер (Gemini AI)")
-    prompt_text = generate_gemini_prompt(datasets)
+    st.subheader("🤖 Виртуальный гоночный инженер & Отчёт сессии")
+    prompt_text = generate_gemini_prompt(datasets, selected_track, car_name, controller_type)
 
-    if api_key:
-        if st.button("🚀 Запустить AI-разбор кругов", type="primary"):
-            with st.spinner("Гоночный инженер изучает телеметрию..."):
-                ai_response = ask_gemini_engineer(prompt_text, api_key)
-            st.markdown(ai_response)
-    else:
-        st.caption("Укажите **Gemini API Key** в боковой панели для мгновенного разбора или скопируйте промпт вручную ниже.")
+    col_ai, col_rep = st.columns([2, 1])
+    with col_ai:
+        if use_api and api_key.strip():
+            if st.button(f"🚀 Запустить разбор через {ai_model}", type="primary"):
+                with st.spinner(f"Гоночный инженер ({ai_model}) изучает телеметрию..."):
+                    ai_response = ask_gemini_engineer(prompt_text, api_key, model_id=ai_model)
+                st.markdown(ai_response)
+        elif use_api:
+            st.info("🔑 Введите свой API-ключ в боковой панели, чтобы активировать кнопку отправки.")
+        else:
+            st.caption(
+                "✅ **Бесплатный режим:** просто скопируйте готовый промпт ниже и вставьте в обычный веб-чат Gemini / ChatGPT. "
+                "API-ключ не требуется."
+            )
 
-    with st.expander("📄 Сгенерированный промпт для ручной вставки", expanded=not bool(api_key)):
+    with col_rep:
+        html_report = generate_html_report(datasets, selected_track, car_name, controller_type)
+        st.download_button(
+            label="📥 Скачать HTML-отчёт сессии",
+            data=html_report,
+            file_name=f"telemetry_report_{selected_track.id}.html",
+            mime="text/html",
+            use_container_width=True,
+        )
+
+    with st.expander("📄 Сгенерированный промпт для копирования", expanded=not (use_api and bool(api_key.strip()))):
         st.code(prompt_text, language="markdown")
         st.download_button(
             label="📋 Скачать промпт как .txt",
@@ -228,7 +346,5 @@ def main():
             file_name="gemini_prompt.txt",
             mime="text/plain",
         )
-
-
 if __name__ == "__main__":
     main()
