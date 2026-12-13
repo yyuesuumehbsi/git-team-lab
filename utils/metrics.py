@@ -21,9 +21,22 @@ def format_lap_time(seconds: float) -> str:
     return f"{mins}:{rem:06.3f}"
 
 
-def compute_driving_profile(df: pd.DataFrame) -> dict:
-    """Вычисляет расширенные метрики стиля пилотажа и ошибок."""
-    lap_time_sec = float(df["LAP_TIME"].iloc[-1]) if "LAP_TIME" in df.columns else 0.0
+def compute_driving_profile(
+    df: pd.DataFrame,
+    sector: TrackSector | None = None,
+) -> dict:
+    """Вычисляет метрики стиля пилотажа (по всему кругу или внутри выбранного сектора)."""
+    if sector is not None:
+        sub = df[(df["DISTANCE"] >= sector.start_m) & (df["DISTANCE"] <= sector.end_m)]
+        if not sub.empty:
+            df = sub
+
+    if "LAP_TIME" in df.columns and len(df) >= 2:
+        lap_time_sec = float(df["LAP_TIME"].iloc[-1] - (df["LAP_TIME"].iloc[0] if sector else 0.0))
+    else:
+        lap_time_sec = 0.0
+
+    lap_time_str = f"{lap_time_sec:.3f} с" if sector is not None else format_lap_time(lap_time_sec)
     max_speed = float(df["SPEED"].max())
     full_throttle = float((df["THROTTLE"] >= 95.0).mean() * 100.0)
     coasting = float(((df["THROTTLE"] < 5.0) & (df["BRAKE"] < 5.0)).mean() * 100.0)
@@ -36,7 +49,7 @@ def compute_driving_profile(df: pd.DataFrame) -> dict:
 
     return {
         "lap_time_sec": round(lap_time_sec, 3),
-        "lap_time_str": format_lap_time(lap_time_sec),
+        "lap_time_str": lap_time_str,
         "max_speed": round(max_speed, 1),
         "full_throttle_pct": round(full_throttle, 1),
         "coasting_pct": round(coasting, 1),
@@ -45,37 +58,50 @@ def compute_driving_profile(df: pd.DataFrame) -> dict:
         "steering_jitter": round(jitter, 2),
     }
 
-
 def compute_radar_profiles(
     datasets: dict[str, pd.DataFrame],
     track: TrackConfig,
+    sector: TrackSector | None = None,
 ) -> dict[str, dict[str, float]]:
     """
-    Нормализует 5 ключевых навыков пилотажа в шкалу 0–100 для Radar Chart.
+    Нормализует 5 ключевых навыков пилотажа в шкалу 0–100 для Radar Chart
+    (по всей трассе либо по конкретному выбранному сектору).
     """
+    target_sectors = [sector] if sector is not None else track.sectors
+
     corner_speeds: dict[str, float] = {}
     for key, df in datasets.items():
-        if not track.sectors:
+        if not target_sectors:
             corner_speeds[key] = float(df["SPEED"].mean())
             continue
         speeds = []
-        for sec in track.sectors:
+        for sec in target_sectors:
             seg = df[(df["DISTANCE"] >= sec.start_m) & (df["DISTANCE"] <= sec.end_m)]
             if not seg.empty:
                 speeds.append(float(seg["SPEED"].mean()))
         corner_speeds[key] = float(np.mean(speeds)) if speeds else float(df["SPEED"].mean())
 
-    profiles_map = {k: compute_driving_profile(df) for k, df in datasets.items()}
+    profiles_map = {k: compute_driving_profile(df, sector=sector) for k, df in datasets.items()}
     best_corner_speed = max(corner_speeds.values()) if corner_speeds else 150.0
-    best_full_throttle = max(p["full_throttle_pct"] for p in profiles_map.values()) or 1.0
-    best_trail = max(p["trail_braking_pct"] for p in profiles_map.values()) or 1.0
+    best_full_throttle = max(p["full_throttle_pct"] for p in profiles_map.values())
+    best_trail = max(p["trail_braking_pct"] for p in profiles_map.values())
 
     radar_data: dict[str, dict[str, float]] = {}
     for key, prof in profiles_map.items():
         speed_score = np.clip(96.0 - (best_corner_speed - corner_speeds[key]) * 2.2, 25.0, 100.0)
         smooth_score = np.clip(100.0 - prof["steering_jitter"] * 13.5, 25.0, 100.0)
-        trail_score = np.clip((prof["trail_braking_pct"] / best_trail) * 95.0, 25.0, 100.0)
-        throttle_score = np.clip((prof["full_throttle_pct"] / best_full_throttle) * 95.0, 30.0, 100.0)
+
+        if best_trail <= 0.05:
+            # На скоростных участках без торможения (Curva Grande, Blanchimont) не штрафуем
+            trail_score = 100.0 if (sector is not None and not sector.needs_braking) else 25.0
+        else:
+            trail_score = np.clip((prof["trail_braking_pct"] / best_trail) * 95.0, 25.0, 100.0)
+
+        if best_full_throttle <= 0.05:
+            throttle_score = 50.0
+        else:
+            throttle_score = np.clip((prof["full_throttle_pct"] / best_full_throttle) * 95.0, 30.0, 100.0)
+
         no_coast_score = np.clip(100.0 - prof["coasting_pct"] * 6.5, 20.0, 100.0)
 
         radar_data[key] = {

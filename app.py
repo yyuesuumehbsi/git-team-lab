@@ -10,7 +10,7 @@ Assetto Corsa Competizione для любых трасс с интеграцие�
 import pandas as pd
 import streamlit as st
 
-from utils.tracks import load_all_tracks
+from utils.tracks import TrackSector, load_all_tracks
 from utils.parser import load_telemetry, generate_demo_telemetry
 from utils.metrics import (
     LABELS,
@@ -121,14 +121,19 @@ def main():
 
         st.divider()
         st.header("🗺️ Сектор трассы")
-        sector_options: dict[str, tuple[int, int]] = {
-            f"Вся трасса (0 – {selected_track.length_m}м)": (0, selected_track.length_m),
+        sector_options: dict[str, TrackSector | None] = {
+            f"Вся трасса (0 – {selected_track.length_m}м)": None,
         }
         for sec in selected_track.sectors:
-            sector_options[f"{sec.name} ({sec.start_m}м – {sec.end_m}м)"] = (sec.start_m, sec.end_m)
+            sector_options[f"{sec.name} ({sec.start_m}м – {sec.end_m}м)"] = sec
 
         sector_choice = st.selectbox("Выбрать сектор для анализа", options=list(sector_options.keys()))
-        x_range = sector_options[sector_choice]
+        selected_sector = sector_options[sector_choice]
+        x_range = (
+            (selected_sector.start_m, selected_sector.end_m)
+            if selected_sector is not None
+            else (0, selected_track.length_m)
+        )
 
         st.divider()
         st.header("🤖 Настройки AI-инженера")
@@ -191,35 +196,65 @@ def main():
                         datasets[key] = df
 
     if not datasets:
+        st.session_state["last_loaded_sig"] = None
         st.info(
             "👈 Загрузите хотя бы один CSV-файл телеметрии на боковой панели "
             f"или включите **🎮 Демо-режим ({selected_track.id.upper()})**, чтобы сразу посмотреть работу системы."
         )
         st.stop()
 
-    loaded_names = [f"{LABELS[k]}" for k in datasets]
-    mode_badge = " *(Демо-данные)*" if use_demo else ""
-    st.success(f"✅ Загружено кругов: **{len(datasets)}** — {', '.join(loaded_names)}{mode_badge}")
+    if use_demo:
+        data_sig = ("demo", selected_track.id)
+    else:
+        data_sig = (
+            "csv",
+            selected_track.id,
+            tuple(
+                (k, f.name, f.size)
+                for k, f in (("current", file_current), ("pb", file_pb), ("ref", file_ref))
+                if f is not None
+            ),
+        )
+
+    if st.session_state.get("last_loaded_sig") != data_sig:
+        st.session_state["last_loaded_sig"] = data_sig
+        loaded_names = [LABELS[k] for k in datasets]
+        mode_badge = " (Демо)" if use_demo else ""
+        st.toast(f"Загружено кругов: {len(datasets)} — {', '.join(loaded_names)}{mode_badge}", icon="✅")
+
+    if selected_sector is not None:
+        st.info(
+            f"🔍 **Активен фильтр сектора:** `{selected_sector.name}` "
+            f"({selected_sector.start_m}м – {selected_sector.end_m}м · {selected_sector.turns_count} пов.) · "
+            f"[📉 Перейти к графику этого сектора ↓](#telemetry)"
+        )
 
     # ============================================================
-    # KPI-ПАНЕЛЬ И ПРОФИЛЬ ПИЛОТАЖА (С ФИКСОМ БЕЙДЖА ЭТАЛОНА)
+    # KPI-ПАНЕЛЬ И ПРОФИЛЬ ПИЛОТАЖА (С РЕАКТИВНЫМ ФИЛЬТРОМ СЕКТОРА)
     # ============================================================
-    st.subheader("⏱️ Сводка кругов и детектор ошибок пилотажа")
+    kpi_title = (
+        f"⏱️ Сводка по сектору «{selected_sector.name}»"
+        if selected_sector is not None
+        else "⏱️ Сводка кругов и детектор ошибок пилотажа"
+    )
+    st.subheader(kpi_title)
+
     base_key = "ref" if "ref" in datasets else ("pb" if "pb" in datasets else next(iter(datasets)))
-    base_profile = compute_driving_profile(datasets[base_key])
+    base_profile = compute_driving_profile(datasets[base_key], sector=selected_sector)
+    time_metric_label = "Время в секторе" if selected_sector is not None else "Время круга"
 
     kpi_cols = st.columns(len(datasets))
     for i, (key, df) in enumerate(datasets.items()):
-        prof = compute_driving_profile(df)
+        prof = compute_driving_profile(df, sector=selected_sector)
         is_baseline = (key == base_key)
         delta_t = prof["lap_time_sec"] - base_profile["lap_time_sec"]
 
         with kpi_cols[i]:
             st.markdown(f"**{LABELS[key]}**")
             if is_baseline:
-                st.metric("Время круга", prof["lap_time_str"], delta="Базовый эталон", delta_color="off")
+                st.metric(time_metric_label, prof["lap_time_str"], delta="Базовый эталон", delta_color="off")
             else:
-                st.metric("Время круга", prof["lap_time_str"], delta=f"{delta_t:+.3f} с", delta_color="inverse")
+                st.metric(time_metric_label, prof["lap_time_str"], delta=f"{delta_t:+.3f} с", delta_color="inverse")
 
             c1, c2 = st.columns(2)
             c1.metric("Макс. скорость", f"{prof['max_speed']} км/ч")
@@ -228,72 +263,80 @@ def main():
             c3.metric("Trail Braking", f"{prof['trail_braking_pct']}%")
             c4.metric("Резкость руля", f"{prof['steering_jitter']}°")
 
+# ============================================================
+    # OPTIMAL LAP И АВТО-ДИАГНОЗ «ТОЧКА РОСТА №1» (ТОЛЬКО ДЛЯ ВСЕЙ ТРАССЫ)
     # ============================================================
-    # OPTIMAL LAP И АВТО-ДИАГНОЗ «ТОЧКА РОСТА №1»
-    # ============================================================
-    opt_lap = compute_optimal_lap(datasets, selected_track)
-    bottleneck = diagnose_top_bottleneck(datasets, selected_track)
+    if selected_sector is None:
+        opt_lap = compute_optimal_lap(datasets, selected_track)
+        bottleneck = diagnose_top_bottleneck(datasets, selected_track)
 
-    if opt_lap or bottleneck:
-        st.divider()
-        col_opt, col_bn = st.columns(2)
-        with col_opt:
-            if opt_lap:
-                if opt_lap["gain_sec"] > 0.005:
-                    st.info(
-                        f"⚡ **Теоретический идеал (Optimal Lap): `{opt_lap['optimal_str']}`**\n\n"
-                        f"Вы уже способны снять **-{opt_lap['gain_sec']:.3f} с** со своего лучшего круга "
-                        f"(`{opt_lap['best_actual_str']}`), собрав лучшие отрезки "
-                        f"({opt_lap['segments_current']} из Текущего + {opt_lap['segments_pb']} из PB)."
-                    )
+        if opt_lap or bottleneck:
+            st.divider()
+            col_opt, col_bn = st.columns(2)
+            with col_opt:
+                if opt_lap:
+                    if opt_lap["gain_sec"] > 0.005:
+                        st.info(
+                            f"⚡ **Теоретический идеал (Optimal Lap): `{opt_lap['optimal_str']}`**\n\n"
+                            f"Вы уже способны снять **-{opt_lap['gain_sec']:.3f} с** со своего лучшего круга "
+                            f"(`{opt_lap['best_actual_str']}`), собрав лучшие отрезки "
+                            f"({opt_lap['segments_current']} из Текущего + {opt_lap['segments_pb']} из PB)."
+                        )
+                    else:
+                        st.info(
+                            f"⚡ **Теоретический идеал (Optimal Lap): `{opt_lap['optimal_str']}`**\n\n"
+                            f"Ваш лучший круг (`{opt_lap['best_actual_str']}`) уже оптимален — он быстрее Текущего на каждом отрезке."
+                        )
                 else:
-                    st.info(
-                        f"⚡ **Теоретический идеал (Optimal Lap): `{opt_lap['optimal_str']}`**\n\n"
-                        f"Ваш лучший круг (`{opt_lap['best_actual_str']}`) уже оптимален — он быстрее Текущего на каждом отрезке."
+                    st.caption("💡 Загрузите оба своих круга (Текущий + PB) для расчёта **Optimal Lap**.")
+            with col_bn:
+                if bottleneck:
+                    st.warning(
+                        f"🎯 **Точка роста №1 — {bottleneck['sector_name']} (`+{bottleneck['delta_sec']:.3f} с`)**\n\n"
+                        f"Главная причина потери ({bottleneck['target_label']} vs {bottleneck['base_label']}): "
+                        f"**{bottleneck['reasons']}**."
                     )
-            else:
-                st.caption("💡 Загрузите оба своих круга (Текущий + PB) для расчёта **Optimal Lap**.")
-        with col_bn:
-            if bottleneck:
-                st.warning(
-                    f"🎯 **Точка роста №1 — {bottleneck['sector_name']} (`+{bottleneck['delta_sec']:.3f} с`)**\n\n"
-                    f"Главная причина потери ({bottleneck['target_label']} vs {bottleneck['base_label']}): "
-                    f"**{bottleneck['reasons']}**."
-                )
 
     # ============================================================
     # БАР-ЧАРТ ПОТЕРЬ + ЛЕПЕСТКОВАЯ ДИАГРАММА (RADAR CHART)
     # ============================================================
     delta_df, t_label, b_label = compute_sector_deltas(datasets, selected_track)
-    radar_profiles = compute_radar_profiles(datasets, selected_track)
+    radar_profiles = compute_radar_profiles(datasets, selected_track, sector=selected_sector)
+    radar_suffix = f" · {selected_sector.name}" if selected_sector is not None else ""
 
     st.subheader("📉 Анализ потерь времени и профиль навыков")
     if delta_df is not None and not delta_df.empty:
         col_bar, col_radar = st.columns([1.25, 1.0])
         with col_bar:
-            delta_fig = build_sector_delta_chart(delta_df, t_label, b_label)
+            delta_fig = build_sector_delta_chart(
+                delta_df,
+                t_label,
+                b_label,
+                selected_sector_name=selected_sector.name if selected_sector else None,
+            )
             st.plotly_chart(delta_fig, use_container_width=True, theme=None)
         with col_radar:
-            radar_fig = build_radar_chart(radar_profiles)
+            radar_fig = build_radar_chart(radar_profiles, title_suffix=radar_suffix)
             st.plotly_chart(radar_fig, use_container_width=True, theme=None)
     else:
-        radar_fig = build_radar_chart(radar_profiles)
+        radar_fig = build_radar_chart(radar_profiles, title_suffix=radar_suffix)
         st.plotly_chart(radar_fig, use_container_width=True, theme=None)
 
     # ============================================================
-    # ОСНОВНЫЕ ГРАФИКИ ТЕЛЕМЕТРИИ
+    # ОСНОВНЫЕ ГРАФИКИ ТЕЛЕМЕТРИИ (С ЯКОРЕМ #telemetry)
     # ============================================================
-    st.subheader("📊 Телеметрия")
+    st.subheader("📊 Телеметрия", anchor="telemetry")
     fig = build_charts(datasets, x_range)
     st.plotly_chart(fig, use_container_width=True, theme=None, config={"scrollZoom": True})
 
     # ============================================================
-    # ТАБЛИЦА МЕТРИК ПО СЕКТОРАМ
+    # ТАБЛИЦА МЕТРИК ПО СЕКТОРАМ (С АВТО-РАСКРЫТИЕМ ВЫБРАННОГО)
     # ============================================================
     st.subheader(f"📋 Метрики по секторам ({len(selected_track.sectors)} секций)")
     for sec in selected_track.sectors:
         tag = f"{sec.turns_count} пов." if sec.needs_braking else f"{sec.turns_count} пов. · газ в пол"
-        with st.expander(f"{sec.name} ({sec.start_m}м – {sec.end_m}м · {tag})", expanded=False):
+        is_expanded = (selected_sector is not None and sec.name == selected_sector.name)
+        with st.expander(f"{sec.name} ({sec.start_m}м – {sec.end_m}м · {tag})", expanded=is_expanded):
             cols = st.columns(len(datasets))
             for i, (key, df) in enumerate(datasets.items()):
                 metrics = compute_sector_metrics(df, sec)
@@ -346,5 +389,7 @@ def main():
             file_name="gemini_prompt.txt",
             mime="text/plain",
         )
+
+
 if __name__ == "__main__":
     main()

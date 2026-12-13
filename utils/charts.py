@@ -135,9 +135,30 @@ def build_charts(
     return fig
 
 
-def build_sector_delta_chart(delta_df: pd.DataFrame, target_label: str, base_label: str) -> go.Figure:
-    """Строит горизонтальный Bar Chart потерь/выигрыша времени с адаптивной высотой."""
-    bar_colors = ["#ff3333" if v > 0 else "#00ff66" for v in delta_df["Delta"]]
+def build_sector_delta_chart(
+    delta_df: pd.DataFrame,
+    target_label: str,
+    base_label: str,
+    selected_sector_name: str | None = None,
+) -> go.Figure:
+    """Строит горизонтальный Bar Chart потерь с подсветкой выбранного сектора."""
+    bar_colors = []
+    line_colors = []
+    line_widths = []
+
+    for _, row in delta_df.iterrows():
+        is_loss = row["Delta"] > 0
+        is_selected = (selected_sector_name is None) or (row["Sector"] == selected_sector_name)
+        alpha = 1.0 if is_selected else 0.28
+
+        bar_colors.append(f"rgba(255, 51, 51, {alpha})" if is_loss else f"rgba(0, 255, 102, {alpha})")
+        if selected_sector_name and row["Sector"] == selected_sector_name:
+            line_colors.append("#ffff00")
+            line_widths.append(2.0)
+        else:
+            line_colors.append("rgba(0,0,0,0)")
+            line_widths.append(0)
+
     text_labels = [f"{v:+.3f} с" for v in delta_df["Delta"]]
     chart_height = max(320, len(delta_df) * 28 + 90)
 
@@ -146,9 +167,13 @@ def build_sector_delta_chart(delta_df: pd.DataFrame, target_label: str, base_lab
             x=delta_df["Delta"],
             y=delta_df["Sector"],
             orientation="h",
-            marker_color=bar_colors,
+            marker=dict(
+                color=bar_colors,
+                line=dict(color=line_colors, width=line_widths),
+            ),
             text=text_labels,
             textposition="outside",
+            cliponaxis=False,
             textfont=dict(family="monospace", size=11, color="#ffffff"),
         )
     )
@@ -163,7 +188,7 @@ def build_sector_delta_chart(delta_df: pd.DataFrame, target_label: str, base_lab
         template="plotly_dark",
         paper_bgcolor="#000000",
         plot_bgcolor="#070707",
-        margin=dict(l=20, r=65, t=45, b=30),
+        margin=dict(l=20, r=95, t=45, b=30),
         xaxis=dict(
             title="Дельта времени (сек)",
             gridcolor="#222222",
@@ -179,14 +204,16 @@ def build_sector_delta_chart(delta_df: pd.DataFrame, target_label: str, base_lab
     return fig
 
 
-def build_radar_chart(radar_profiles: dict[str, dict[str, float]]) -> go.Figure:
+def build_radar_chart(
+    radar_profiles: dict[str, dict[str, float]],
+    title_suffix: str = "",
+) -> go.Figure:
     """Строит лепестковую диаграмму (Radar Chart) профиля пилотажа по 5 осям (0–100)."""
     fig = go.Figure()
 
     for key, scores in radar_profiles.items():
         categories = list(scores.keys())
         values = list(scores.values())
-        # Замыкаем полигон
         categories_closed = categories + [categories[0]]
         values_closed = values + [values[0]]
 
@@ -203,7 +230,7 @@ def build_radar_chart(radar_profiles: dict[str, dict[str, float]]) -> go.Figure:
 
     fig.update_layout(
         title=dict(
-            text="Профиль пилотажа (0–100 баллов)",
+            text=f"Профиль пилотажа{title_suffix} (0–100 баллов)",
             font=dict(family="monospace", size=12, color="#cccccc"),
         ),
         height=360,
